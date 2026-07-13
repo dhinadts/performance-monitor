@@ -1,0 +1,16 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+  xmlns:tools="http://schemas.android.com/tools"
+  package="com.ipkwealth.performance.performance_monitor">
+    <!-- Needed for getInstalledApplications() to return the full app list on
+         Android 11+ (API 30+), which otherwise applies package visibility
+         filtering and returns only a handful of apps. -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
+        tools:ignore="QueryAllPackagesPermission"/>
+    <!-- Protected permission — cannot be requested via a runtime dialog. The
+         user must grant it manually via Settings > Usage access (see
+         requestUsageAccess()/ACTION_USAGE_ACCESS_SETTINGS below). Without it,
+         getAppUsageStats() returns an empty list rather than throwing, so the
+         dashboard can fall back to install-metadata-only for other apps. -->
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS"
+        tools:ignore="ProtectedPermissions"/>
+</manifest>
