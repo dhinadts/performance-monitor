@@ -120,9 +120,15 @@ class PerformanceDatabase {
     );
   }
 
+  // IF NOT EXISTS: onCreate/onUpgrade can both end up calling this for the
+  // same on-disk database — e.g. a hot restart drops the Dart-side _instance
+  // cache while the native sqflite connection stays open, so the next
+  // openDatabase() re-runs the open lifecycle against a database that may
+  // already have this table. Without the guard that throws "table already
+  // exists" and aborts PerformanceMonitor.init() before runApp() ever fires.
   static Future<void> _createAppUsageSamplesTable(Database db) async {
     await db.execute('''
-      CREATE TABLE app_usage_samples (
+      CREATE TABLE IF NOT EXISTS app_usage_samples (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         packageName TEXT NOT NULL,
         totalForegroundMs INTEGER NOT NULL,
@@ -133,7 +139,7 @@ class PerformanceDatabase {
       )
     ''');
     await db.execute(
-      'CREATE INDEX idx_app_usage_samples_package_captured ON app_usage_samples(packageName, capturedAt)',
+      'CREATE INDEX IF NOT EXISTS idx_app_usage_samples_package_captured ON app_usage_samples(packageName, capturedAt)',
     );
   }
 }

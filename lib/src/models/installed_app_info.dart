@@ -28,4 +28,16 @@ class InstalledAppInfo {
       isCurrentApp: map['isCurrentApp'] as bool,
     );
   }
+
+  // Package name uniquely identifies an installed app on Android. Without
+  // this, two InstalledAppInfo instances for the same app (e.g. one held in
+  // dashboard state from a previous load, one freshly fetched) compare
+  // unequal by default identity — which breaks DropdownButtonFormField's
+  // "exactly one matching item" requirement whenever the list is refreshed
+  // out from under a previously-selected value.
+  @override
+  bool operator ==(Object other) => other is InstalledAppInfo && other.packageName == packageName;
+
+  @override
+  int get hashCode => packageName.hashCode;
 }
