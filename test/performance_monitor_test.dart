@@ -32,6 +32,16 @@ class MockPerformanceMonitorPlatform with MockPlatformInterfaceMixin implements 
           isCurrentApp: true,
         ),
       ]);
+
+  @override
+  Future<bool> hasUsageAccess() => Future.value(false);
+
+  @override
+  Future<void> requestUsageAccess() => Future.value();
+
+  @override
+  Future<List<NativeAppUsageStat>> getAppUsageStats({required DateTime from, required DateTime to}) =>
+      Future.value(const []);
 }
 
 void main() {

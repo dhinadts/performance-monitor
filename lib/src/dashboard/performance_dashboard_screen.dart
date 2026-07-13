@@ -3,6 +3,8 @@ import 'widgets/summary_cards.dart';
 import 'package:flutter/material.dart';
 import '../models/api_call_record.dart';
 import '../models/aggregate_report.dart';
+import '../models/app_usage_sample.dart';
+import 'widgets/app_usage_chart.dart';
 import 'widgets/metric_trend_chart.dart';
 import '../models/installed_app_info.dart';
 import 'widgets/recent_api_calls_list.dart';
@@ -34,6 +36,8 @@ class _PerformanceDashboardScreenState extends State<PerformanceDashboardScreen>
   AppStateBucket _selectedState = AppStateBucket.foreground;
   InstalledAppInfo? _selectedApp;
   List<InstalledAppInfo> _apps = const [];
+  bool _hasUsageAccess = false;
+  Map<String, AppUsageSample> _usageByPackage = const {};
 
   late Future<_DashboardSnapshot> _future;
 
@@ -44,7 +48,15 @@ class _PerformanceDashboardScreenState extends State<PerformanceDashboardScreen>
   }
 
   Future<_DashboardSnapshot> _load() async {
-    final apps = await widget.monitor.getInstalledApps();
+    // System apps (Android system UI, carrier services, etc.) aren't useful
+    // dev-tool targets and there are dozens of them — only user-installed
+    // apps (this app included) show up in the selector.
+    final rawApps = await widget.monitor.getInstalledApps();
+    final apps = rawApps.where((app) => !app.isSystemApp).toList();
+
+    final hasUsageAccess = await widget.monitor.hasUsageAccessPermission();
+    final usageSnapshot = hasUsageAccess ? await widget.monitor.refreshAppUsage() : const <AppUsageSample>[];
+
     final reports = await loadDashboardReports(widget.monitor, _period);
     final now = DateTime.now();
     final calls = await widget.monitor.repository.queryApiCalls(
@@ -55,17 +67,41 @@ class _PerformanceDashboardScreenState extends State<PerformanceDashboardScreen>
     final totalsByState = {
       for (final state in AppStateBucket.values) state: StateTotals.from(state, reports),
     };
-    if (!mounted) return _DashboardSnapshot(reports: reports, calls: calls, totalsByState: totalsByState);
+
+    final resolvedApp = (_selectedApp != null && apps.any((app) => app.packageName == _selectedApp!.packageName))
+        ? _selectedApp
+        : (apps.isNotEmpty ? apps.first : null);
+
+    final usageHistory = (hasUsageAccess && resolvedApp != null)
+        ? await widget.monitor.getAppUsageHistory(
+            packageName: resolvedApp.packageName,
+            from: now.subtract(const Duration(days: 7)),
+            to: now,
+          )
+        : const <AppUsageSample>[];
+
+    final snapshot = _DashboardSnapshot(
+      reports: reports,
+      calls: calls,
+      totalsByState: totalsByState,
+      usageHistory: usageHistory,
+    );
+    if (!mounted) return snapshot;
     setState(() {
       _apps = apps;
-      if (_selectedApp == null || !_apps.any((app) => app.packageName == _selectedApp!.packageName)) {
-        _selectedApp = apps.isNotEmpty ? apps.first : null;
-      }
+      _selectedApp = resolvedApp;
+      _hasUsageAccess = hasUsageAccess;
+      _usageByPackage = {for (final sample in usageSnapshot) sample.packageName: sample};
     });
-    return _DashboardSnapshot(reports: reports, calls: calls, totalsByState: totalsByState);
+    return snapshot;
   }
 
   void _refresh() => setState(() => _future = _load());
+
+  void _onAppSelected(InstalledAppInfo? app) {
+    setState(() => _selectedApp = app);
+    _refresh();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -95,6 +131,12 @@ class _PerformanceDashboardScreenState extends State<PerformanceDashboardScreen>
                 _buildStateSelector(),
                 const SizedBox(height: 12),
                 _buildAppStatusCard(),
+                const SizedBox(height: 12),
+                if (!_hasUsageAccess) ...[
+                  _buildUsageAccessBanner(),
+                  const SizedBox(height: 12),
+                ],
+                _buildUsagePerformanceCard(data),
                 const SizedBox(height: 12),
                 SummaryCards(totals: data.totalsByState[_selectedState]! ),
                 const SizedBox(height: 12),
@@ -132,7 +174,12 @@ class _PerformanceDashboardScreenState extends State<PerformanceDashboardScreen>
                     ),
                   )
                   .toList(),
-              onChanged: (value) => setState(() => _selectedApp = value),
+              onChanged: _onAppSelected,
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'System apps are hidden — only user-installed apps are shown.',
+              style: Theme.of(context).textTheme.bodySmall,
             ),
           ],
         ),
@@ -179,6 +226,91 @@ class _PerformanceDashboardScreenState extends State<PerformanceDashboardScreen>
     );
   }
 
+  Widget _buildUsageAccessBanner() {
+    return Card(
+      color: Colors.amber.withValues(alpha: 0.12),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Usage access not granted', style: Theme.of(context).textTheme.titleSmall),
+            const SizedBox(height: 6),
+            Text(
+              'Real CPU/memory can only be read for this app itself — the OS blocks that for '
+              'other apps without root. Grant "Usage access" so per-app foreground time and '
+              'last-used data (the closest available performance proxy for other apps) can be '
+              'measured and stored below.',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            const SizedBox(height: 10),
+            FilledButton(
+              onPressed: () async {
+                await widget.monitor.requestUsageAccessPermission();
+              },
+              child: const Text('Grant usage access'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildUsagePerformanceCard(_DashboardSnapshot data) {
+    final app = _selectedApp;
+    if (app == null) return const SizedBox.shrink();
+
+    final latest = _usageByPackage[app.packageName];
+    final isSelf = app.isCurrentApp;
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Usage & performance', style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 4),
+            Text(
+              isSelf
+                  ? 'Real CPU/memory for this app is measured directly and shown in the charts below.'
+                  : 'Real CPU/memory is unreachable for other apps without root. Foreground time and '
+                      'last-used are Android\'s own UsageStatsManager figures, captured every time you '
+                      'open or refresh this screen and stored in SQLite.',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            const SizedBox(height: 12),
+            if (!_hasUsageAccess)
+              const Text('Grant usage access above to see data here.')
+            else if (latest == null)
+              const Text('No usage recorded for this app in the last 24 hours.')
+            else
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  _pill('${(latest.totalForegroundMs / 60000).toStringAsFixed(1)} min / 24h', Colors.teal),
+                  _pill('Last used ${_formatRelative(latest.lastTimeUsed)}', Colors.purple),
+                ],
+              ),
+            if (_hasUsageAccess) ...[
+              const SizedBox(height: 12),
+              AppUsageChart(samples: data.usageHistory),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  String _formatRelative(DateTime time) {
+    final diff = DateTime.now().difference(time);
+    if (diff.inMinutes < 1) return 'just now';
+    if (diff.inHours < 1) return '${diff.inMinutes}m ago';
+    if (diff.inDays < 1) return '${diff.inHours}h ago';
+    return '${diff.inDays}d ago';
+  }
+
   Widget _pill(String label, Color color) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
@@ -215,8 +347,14 @@ class _PerformanceDashboardScreenState extends State<PerformanceDashboardScreen>
 }
 
 class _DashboardSnapshot {
-  _DashboardSnapshot({required this.reports, required this.calls, required this.totalsByState});
+  _DashboardSnapshot({
+    required this.reports,
+    required this.calls,
+    required this.totalsByState,
+    required this.usageHistory,
+  });
   final List<AggregateReport> reports;
   final List<ApiCallRecord> calls;
   final Map<AppStateBucket, StateTotals> totalsByState;
+  final List<AppUsageSample> usageHistory;
 }
